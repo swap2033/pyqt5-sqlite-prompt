@@ -1,0 +1,34 @@
+**App Launch Optimizations (PyQt5/Python)**  
+- Pre-compile `.ui` files to `.py` with `pyuic5` and import them directly (avoid runtime `uic.loadUi`).  
+- Use lazy imports (`importlib` or `if not hasattr` checks) for heavy modules like `PyQt5`, pandas, or third-party libs.  
+- Profile startup with `cProfile` or `python -X importtime` and delay non-essential init (e.g., splash screen + background thread for DB/UI preload).  
+- Package with PyInstaller `--onefile --optimize` or Nuitka (faster cold start than py2exe).  
+- Enable Qt’s high-DPI scaling early and avoid loading all images/resources in `__init__` (use `QResource` or lazy pixmaps).  
+- Run heavy init in `QThread` so main window appears instantly.  
+
+**SQLite Operations Speed (Shared Network Path)**  
+- Use `PRAGMA synchronous = NORMAL` + `PRAGMA cache_size = -64000` (64 MB) + `PRAGMA temp_store = MEMORY` on every connection (biggest wins).  
+- Wrap all multi-statement ops in explicit transactions (`BEGIN`/`COMMIT`) and use `executemany()` for bulk inserts/updates.  
+- Set `PRAGMA busy_timeout = 5000` (5 s) to reduce “database locked” errors.  
+- Create indexes only on frequently queried columns; avoid over-indexing.  
+- Use prepared statements (reuse `cursor.execute` with same query string).  
+- Enable memory-mapping where possible (`PRAGMA mmap_size = 268435456`) — test on your network.  
+- Run all DB work in a `QThread`/`QObject` worker so UI never freezes.  
+
+**Multi-User & Shared-Path Specific Techniques**  
+- **Critical warning**: SQLite + network share (SMB/NAS) is officially unsupported — file locking is unreliable → risk of corruption. WAL mode is incompatible (needs shared memory on same machine).  
+- Implement external locking: create a companion `.lock` file (with `open(..., 'x')` + timeout) before any write; all clients must respect it.  
+- Prefer rollback journal mode (default) over WAL on network shares.  
+- Minimize writes: batch changes locally, flush only on explicit “Save” or timer.  
+- For reads: optionally copy DB to local temp folder on app start (fast local reads) and sync writes back with locking.  
+- Use a single dedicated writer thread/process across the app (queue writes).  
+- Set longer `timeout` in `sqlite3.connect(..., timeout=30)`.  
+
+**Overall Tool Optimizations**  
+- Connection reuse: one connection per thread (or pool with `check_same_thread=False`) — never share across threads without locking.  
+- Context managers (`with conn:`) for auto-commit/rollback.  
+- Vacuum periodically (`PRAGMA auto_vacuum` or manual `VACUUM`) during low usage.  
+- Monitor with `PRAGMA page_size = 4096` (or 8192) if your network MTU supports it.  
+- Long-term: strongly consider proxy server (tiny FastAPI/Flask on the share machine) or migrate to PostgreSQL/SQLite-server — eliminates all network-file problems while keeping your code almost identical.  
+
+Apply these in order: first launch tweaks (biggest perceived speed win), then PRAGMAs + transactions (DB speed), then external locking (reliability). Test thoroughly with 3–4 simultaneous users on your actual shared path.
